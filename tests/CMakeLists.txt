@@ -166,6 +166,15 @@ ConfigureTest(BLOOM_FILTER_TEST
     bloom_filter/persisting_l2_access_test.cu)
 
 ###################################################################################################
+# - cuckoo_filter ----------------------------------------------------------------------------------
+ConfigureTest(CUCKOO_FILTER_TEST
+    cuckoo_filter/basic_test.cu
+    cuckoo_filter/advanced_test.cu
+    cuckoo_filter/policy_test.cu
+    cuckoo_filter/device_ref_test.cu
+    cuckoo_filter/large_filter_test.cu)
+
+###################################################################################################
 # - roaring_bitmap ---------------------------------------------------------------------------------
 ConfigureTest(ROARING_BITMAP_TEST
     roaring_bitmap/contains_test.cu
