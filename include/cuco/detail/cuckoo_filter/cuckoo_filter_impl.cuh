@@ -19,6 +19,8 @@
 #include <cub/block/block_scan.cuh>
 #include <cub/device/device_radix_sort.cuh>
 #include <cuda/atomic>
+#include <cuda/devices>
+#include <cuda/std/algorithm>
 #include <cuda/std/atomic>
 #include <cuda/std/bit>
 #include <cuda/std/cstdint>
@@ -1542,10 +1544,13 @@ struct cuckoo_filter_impl {
 namespace cuckoo_filter_ns {
 
 // Without a bound the inlined eviction code takes 54 registers, which leaves room for only four
-// 256-thread blocks of the six that fill a 1536-thread SM.
+// 256-thread blocks. Cap the six-block occupancy target at the target SM's thread limit.
 template <typename config>
-CUCO_SUPPRESS_KERNEL_WARNINGS __global__ void __launch_bounds__(config::block_size,
-                                                                1536 / config::block_size)
+CUCO_SUPPRESS_KERNEL_WARNINGS __global__ void __launch_bounds__(
+  config::block_size,
+  cuda::std::min(1536,
+                 cuda::device::current_arch_traits().max_threads_per_multiprocessor) /
+    config::block_size)
   insert_kernel(typename config::key_type const* keys,
                 bool* output,
                 size_t n,
