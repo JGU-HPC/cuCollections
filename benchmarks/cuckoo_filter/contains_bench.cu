@@ -8,6 +8,7 @@
  */
 
 #include "defaults.hpp"
+#include "utils.hpp"
 
 #include <benchmark_defaults.hpp>
 #include <benchmark_utils.hpp>
@@ -16,55 +17,83 @@
 
 #include <nvbench/nvbench.cuh>
 
+#include <thrust/count.h>
 #include <thrust/device_vector.h>
 #include <thrust/execution_policy.h>
-#include <thrust/sequence.h>
 
 #include <memory_stats.hpp>
 
+#include <cstddef>
+#include <cstdint>
+
 using namespace cuco::benchmark;  // defaults, memory_stats
 
-/**
- * @brief Benchmark `cuco::cuckoo_filter::contains_async`.
- */
-void cuckoo_filter_contains(nvbench::state& state)
+template <bool Positive>
+void cuckoo_filter_contains_impl(nvbench::state& state)
 {
-  using key_type = defaults::CF_KEY;
+  using key_type    = defaults::CF_KEY;
+  using filter_type = cuckoo_filter_type<>;
 
-  auto const num_keys = state.get_int64("NumInputs");
+  auto const filter_size_mb = state.get_int64("FilterSizeMB");
+  auto const load_factor    = state.get_float64("LoadFactor");
 
-  state.add_element_count(num_keys);
+  filter_type filter{slots_for_filter_size_mb<filter_type>(filter_size_mb)};
 
-  using allocator_type = tracking_allocator<cuda::std::byte>;
-  cuco::cuckoo_filter<key_type,
-                      cuco::extent<std::size_t>,
-                      cuda::thread_scope_device,
-                      cuco::cuckoo_filter_policy<key_type, 16>,
-                      allocator_type>
-    filter{static_cast<std::size_t>(num_keys) * 2};
+  auto const num_keys = num_keys_for_load_factor(filter, load_factor);
 
-  thrust::device_vector<key_type> keys(num_keys);
-  thrust::sequence(thrust::device, keys.begin(), keys.end(), key_type{1});
-  filter.insert(keys.begin(), keys.end());
+  thrust::device_vector<key_type> inserted_keys;
+  generate_keys(inserted_keys, num_keys, key_type{1});
+  filter.insert(inserted_keys.begin(), inserted_keys.end());
+
+  thrust::device_vector<key_type> query_keys;
+  if constexpr (Positive) {
+    query_keys = inserted_keys;
+  } else {
+    generate_keys(query_keys, num_keys, static_cast<key_type>(num_keys + 1));
+  }
 
   thrust::device_vector<bool> results(num_keys, false);
 
+  state.add_element_count(num_keys);
   state.collect_dram_throughput();
   state.collect_l2_hit_rates();
-
-  state.add_global_memory_reads<char>(num_keys * sizeof(key_type));
-  state.add_global_memory_writes<char>(num_keys * sizeof(bool));
+  add_bucket_traffic<filter_type>(state, num_keys, false);
 
   auto const mem_stats_logger = memory_stats_logger();
   state.exec(nvbench::exec_tag::timer, [&](nvbench::launch& launch, auto& timer) {
     timer.start();
-    filter.contains_async(keys.begin(), keys.end(), results.begin(), {launch.get_stream()});
+    filter.contains_async(
+      query_keys.begin(), query_keys.end(), results.begin(), {launch.get_stream()});
     timer.stop();
   });
+
+  add_filter_summary(state, filter, num_keys, static_cast<std::size_t>(filter.size()));
+
+  if constexpr (not Positive) {
+    auto const false_positives =
+      thrust::count(thrust::device, results.begin(), results.end(), true);
+    add_fpr_summary(state, static_cast<std::size_t>(false_positives), num_keys);
+  }
+
   state.add_buffer_size(
     mem_stats_logger.peak_memory_usage(), "peak_memory_usage", "peak_memory_usage");
 }
 
-NVBENCH_BENCH(cuckoo_filter_contains)
-  .set_name("cuckoo_filter_contains_unique_size")
-  .add_int64_axis("NumInputs", defaults::CF_SIZE_RANGE);
+void cuckoo_filter_contains_positive(nvbench::state& state)
+{ cuckoo_filter_contains_impl<true>(state); }
+
+void cuckoo_filter_contains_negative(nvbench::state& state)
+{ cuckoo_filter_contains_impl<false>(state); }
+
+NVBENCH_BENCH(cuckoo_filter_contains_positive)
+  .set_name("cuckoo_filter_contains_positive")
+  .add_int64_axis("FilterSizeMB", defaults::CF_FILTER_SIZE_MB_RANGE_CACHE)
+  .add_float64_axis("LoadFactor", defaults::CF_LOAD_FACTOR_RANGE_DEFAULT);
+
+NVBENCH_BENCH(cuckoo_filter_contains_negative)
+  .set_name("cuckoo_filter_contains_negative")
+  .add_int64_axis("FilterSizeMB", defaults::CF_FILTER_SIZE_MB_RANGE_CACHE)
+  .add_float64_axis("LoadFactor", defaults::CF_LOAD_FACTOR_RANGE_DEFAULT);
+
+// Full load-factor sweep:
+//   .add_float64_axis("LoadFactor", defaults::CF_LOAD_FACTOR_RANGE)
